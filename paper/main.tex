@@ -1,0 +1,670 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
+\usepackage{cite}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\usepackage{placeins}
+
+\graphicspath{{figures/}}
+
+\definecolor{aegisblue}{RGB}{14,116,144}
+\definecolor{aegisslate}{RGB}{51,65,85}
+\definecolor{aegisteal}{RGB}{15,118,110}
+\definecolor{aegisamber}{RGB}{180,83,9}
+\definecolor{aegisbg}{RGB}{241,245,249}
+
+\begin{document}
+
+\title{AegisWaveFormer: Physics-Informed Multi-Branch RF Signal Classification with Open-Set Rejection and Non-Oracle Passive Tracking under Domain Shift}
+
+\author{Mustafa~Mert~Yi\u{g}it%
+\thanks{M.~M.~Yi\u{g}it is an independent researcher working on passive RF/radar perception and embedded signal processing. The archival preprint is deposited on Zenodo (\url{https://doi.org/10.5281/zenodo.24603690}); v3.3 release code, ONNX Runtime artifacts, 5-seed reports, and standalone verification scripts are hosted at \url{https://github.com/mert44mmy/AegisWaveFormer_v3.3}.}}
+
+\maketitle
+
+\begin{abstract}
+Passive urban RF and radar surveillance must classify emitters under severe channel shift while rejecting unfamiliar open-set waveforms. We present AegisWaveFormer v3.3, a 1,073,049-parameter ONNX opset-17 architecture fusing four branches: complex 1D raw I/Q convolutions, in-graph multi-resolution Hann-windowed STFT filterbanks ($n_{\mathrm{fft}}\in\{32,64,128\}$), non-coherent power spectral density (PSD) summaries, and a 62-dimensional exact Swami--Sadler higher-order cumulant ($C_{20},C_{40},C_{41},C_{42},C_{60},C_{61},C_{63}$) and 18-lag cyclostationary branch via SNR-adaptive FiLM gating and a three-layer Conformer. Training combines class-symmetric GPU domain randomization, frozen-BatchNorm disjoint outlier exposure, evidential Dirichlet risk, supervised contrastive loss, and asymmetric false-alarm/miss barriers. Post-hoc layers unify SNR-aware four-signal OOD gating, split conformal abstention ($\alpha=0.05$), and multi-frame evidence fusion ($K\in\{2,4,8,16\}$). Across 401,251 unique unseen samples (402,927 total evaluations) spanning five seeds, four matched-recipe baselines, six controlled ablations, 5-tap harsh and 7-tap extreme shifts, real USRP RadioML 2018.01a and TI IWR1642 captures, benign negative controls, and non-oracle 3-station deghosted PCL + 4-station TDOA IMM-Kalman sorties, AegisWaveFormer reaches $99.19\pm0.47\%$ standard and $99.48\pm0.19\%$ harsh operational accuracy ($0.00\%$ miss; $99.40\%$ Ens2 under 7-tap shift), cuts low-SNR false-OOD flags $3.6\times$, leads baselines on RadChar and RadioML 2018.01a, and tracks at $5.89\text{ m}$ median RMSE ($1.98\text{ ms}$ CPU latency).
+\end{abstract}
+
+\begin{IEEEkeywords}
+RF signal classification, open-set recognition, out-of-distribution detection, higher-order cumulants, conformal prediction, domain randomization, passive coherent location, IMM-Kalman tracking.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{P}{assive} electromagnetic spectrum monitoring and counter-unmanned aerial system (Counter-UAS) surveillance in dense urban airspace must detect, classify, and track airborne emitters without radiating active RF energy. Receive-only operation eliminates active spectrum interference, licensing bottlenecks, and anti-radiation detectability. Yet urban passive nodes face four coupled challenges: (i) harsh non-line-of-sight (NLOS) multipath, large carrier frequency offset (CFO), Wiener phase noise, receiver I/Q imbalance, and analog-to-digital converter (ADC) saturation clipping; (ii) low signal-to-noise ratio (SNR) regimes where single-window discriminability collapses; (iii) open-set emitters---such as swept barrage jammers and Costas low-probability-of-intercept (LPI) radars---absent from training taxonomies; and (iv) tight edge compute budgets coupled with RF-silent drones that emit no control links and require passive coherent location (PCL) \cite{griffiths2005pcl,colone2009eca}.
+
+Deep classifiers operating directly on baseband I/Q or spectrograms achieve strong closed-set accuracy in automatic modulation classification (AMC) and radar characterization \cite{oshea2016conv,oshea2018ota,huang2023radchar}, but often misclassify domain-shifted clutter as threats, fail catastrophically outside their training channel envelope, and assign overconfident softmax probabilities to unseen OOD emitters \cite{guo2017calibration,hendrycks2019oe,scherreik2016osr,li2025hrrposr}. Conversely, standalone classical features degrade under multipath and hard ADC clipping.
+
+To address these gaps rigorously, we introduce \textbf{AegisWaveFormer v3.3} and an archival multi-seed, baseline-matched, and non-oracle system evaluation protocol. Our contributions are fourfold:
+\begin{enumerate}
+    \item \textbf{Exact-Cumulant Multi-Branch ONNX Architecture:} We fuse a Nyquist-safe complex 1D I/Q stream, in-graph multi-resolution Hann-windowed STFT filterbanks ($n_{\mathrm{fft}}\in\{32,64,128\}$), non-coherent PSD priors, and exact 62-D Swami--Sadler higher-order cumulant (HOC) and cyclostationary statistics into a compact ($1{,}073{,}049$-parameter) FiLM-modulated Conformer exported cleanly to ONNX opset-17 FP32 and INT8.
+    \item \textbf{Leak-Free Domain Randomization and Controlled Ablations:} We pair class-symmetric GPU physics domain randomization \cite{tobin2017dr} with frozen-BatchNorm disjoint outlier exposure \cite{hendrycks2019oe}, evidential Dirichlet risk \cite{sensoy2018evidential}, supervised contrastive loss \cite{khosla2020supcon}, and asymmetric risk barriers, and verify every architectural and objective term across five independent seeds, four matched-recipe baselines, and six leave-one-out ablations.
+    \item \textbf{SNR-Aware Open-Set Gating, Conformal Abstention, and Multi-Frame Fusion:} We couple four-signal OOD scoring (Free Energy, regularized Mahalanobis, Deep $k$-NN, Dirichlet vacuity) with an active all-SNR in-distribution (ID) $k$-NN manifold gate that slashes low-SNR ID false-OOD alerts $3.6\times$, layer distribution-free split conformal abstention ($\alpha=0.05$) \cite{angelopoulos2021conformal}, and evaluate out-of-fold calibrated multi-$K$ fusion ($K\in\{2,4,8,16\}$) alongside genuine USRP OTA benign negative controls.
+    \item \textbf{Non-Oracle 3-Station Deghosted PCL and TDOA Tracking:} We evaluate end-to-end $4\times 4\text{ km}$ city-shield tracking across 100 standard and 25 harsh-ESM Monte Carlo runs with unlabelled per-station CFAR clutter, geometric 3-station bistatic ellipse deghosting, 10-snapshot waveform-level CFAR verification, 4-station GCC-PHAT TDOA, and 3-model IMM-Kalman filtering \cite{blom1988imm}.
+\end{enumerate}
+
+The paper proceeds as follows. Section~II reviews related work. Section~III details the signal, channel, and taxonomy formulation, including extreme out-of-support shift. Section~IV presents AegisWaveFormer v3.3, post-hoc calibration/OOD modules, and the non-oracle tracker. Section~V reconciles the 401,251-sample benchmark suite. Section~VI reports quantitative results, baselines, ablations, negative controls, and system telemetry. Section~VII analyzes remaining limitations candidly, and Section~VIII concludes.
+
+\section{Related Work}
+
+\subsection{Deep RF and Radar Waveform Classification}
+Following foundational baseband 1D-CNN work \cite{oshea2016conv,oshea2018ota}, hybrid spatiotemporal architectures such as MCLDNN \cite{xu2020mcldnn} and PET-CGDNN \cite{zhang2021petcgdnn} combined multi-channel I/Q-amplitude-phase stems with recurrent layers, while Squeeze-and-Excitation (SE) blocks \cite{hu2018senet}, Conformer encoders \cite{gulati2020conformer}, SwiGLU feed-forward layers \cite{shazeer2020swiglu}, and SpecAugment \cite{park2019specaugment} improved spectral robustness. Complex-valued convolutions preserve baseband phase equivariance \cite{trabelsi2018deep}. For pulsed radar characterization, Huang \emph{et al.} \cite{huang2023radchar} introduced \textsc{RadChar}. However, generic CNN/RNN/ViT models benchmarked under heterogeneous training recipes leave open how much robustness stems from architecture versus data augmentation; our matched-recipe comparison isolates architectural merit directly.
+
+\subsection{Physics-Informed Cumulants and Cyclostationarity}
+Fourth- and sixth-order cumulants ($C_{40}, C_{41}, C_{42}, C_{60}, C_{61}, C_{63}$) \cite{swami2000hoc} and cyclic autocorrelation \cite{gardner1986spectral} vanish asymptotically for Gaussian noise while separating constellations, OFDM cyclic prefixes, and chirps. Rather than replacing neural representations with fragile handcrafted trees, we embed exact normalized Swami--Sadler cumulants directly inside an FP32-clamped branch conditioning a Conformer via FiLM \cite{perez2018film}.
+
+\subsection{Open-Set OOD, Calibration, and Conformal Prediction}
+Modern networks exhibit miscalibration under shift \cite{guo2017calibration}. Complementary OOD signals include Free Energy \cite{liu2020energy}, Mahalanobis distance \cite{lee2018mahalanobis}, Deep $k$-NN cosine distance \cite{sun2022knn}, and Outlier Exposure (OE) \cite{hendrycks2019oe}, alongside open-set RF/radar target rejection methods \cite{scherreik2016osr,wang2020lightamc,li2025hrrposr}. Following \cite{shen2024mirage}, we do not treat Evidential Deep Learning (EDL) vacuity \cite{sensoy2018evidential} as calibrated Bayesian uncertainty, instead combining it empirically with Mahalanobis/$k$-NN geometry, SNR-aware ID gating, and split conformal abstention \cite{angelopoulos2021conformal}.
+
+\subsection{Passive Radar (PCL) and Multi-Sensor Tracking}
+DVB-T PCL detects RF-silent drones after removing $+45\text{ dB}$ direct-signal interference (DSI) via Batched Extensive Cancellation (ECA-B) \cite{colone2009eca}, Range--Doppler Cross-Ambiguity Function (CAF) maps, and 2D CA-CFAR \cite{rohling1983cfar}. Measurements from 3-station non-oracle PCL deghosting and 4-station GCC-PHAT TDOA \cite{knapp1976gccphat} solved via Levenberg--Marquardt \cite{more1978lm} feed a 3-model CV/CA/CT IMM-Kalman filter \cite{blom1988imm} with Hungarian association \cite{kuhn1955hungarian}.
+
+\section{Signal, Channel, and Threat Taxonomy Model}
+
+\subsection{Baseband Observation Model and Label Space}
+Each receiver capture is a discrete complex baseband window $y[n]\in\mathbb{C}$ of length $L=1024$ at $f_s=2.048\text{ MHz}$ ($0.5\text{ ms}$ dwell). For unit-power source waveform $s_c[n]$ from class $c$, sequential propagation and RF front-end distortions yield:
+\begin{align}
+\tilde{s}_c[n] &= (s_c * h)[n] \, e^{j(2\pi \delta n + \phi[n])}, \label{eq:channel_apply}\\
+x_c[n] &= \mathcal{C}_{\mathrm{clip}}\!\Big(\mathcal{I}_{\mathrm{IQ}}\big(\tilde{s}_c[n]\big)\Big), \label{eq:rx_imbalance}\\
+y[n] &= \frac{x_c[n]\sqrt{10^{\gamma_{\mathrm{dB}}/10}} + w[n]}{\Big(\frac{1}{L}\sum_{m=0}^{L-1}\big|x_c[m]\sqrt{10^{\gamma_{\mathrm{dB}}/10}} + w[m]\big|^2\Big)^{1/2}}, \label{eq:snr_norm}
+\end{align}
+where $h[n]$ is normalized multipath ($\sum_k |h[k]|^2=1$), $\delta$ is normalized CFO in cycles/sample ($\Delta f=\delta f_s$), $\phi[n]=\sum_{m=0}^n \epsilon_m$ with $\epsilon_m\sim\mathcal{N}(0,\sigma_\phi^2)$ is Wiener phase noise, $\mathcal{I}_{\mathrm{IQ}}(z)=(1+g_I)\operatorname{Re}(z)+j(\operatorname{Im}(z)\cos\theta_{\mathrm{IQ}}+\operatorname{Re}(z)\sin\theta_{\mathrm{IQ}})$, $\mathcal{C}_{\mathrm{clip}}$ clips I and Q symmetrically at $\pm\kappa_{\mathrm{clip}}\sigma_{\mathrm{RMS}}$, $\gamma_{\mathrm{dB}}$ is SNR, and $w[n]$ is unit-RMS AR(1) colored plus impulsive noise ($y[n]=w[n]/\|w\|_{\mathrm{RMS}}$ for \texttt{ambient\_noise}). Six ID classes ($\mathcal{B}=\{0,1\}$, $\mathcal{T}=\{2,3,4,5\}$, critical radars $\{4,5\}$) and three OOD families appear in Table~\ref{tab:taxonomy}.
+
+\begin{table}[t]
+\centering
+\caption{Closed-Set Label Space and Held-Out OOD Threat Families}
+\label{tab:taxonomy}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}ll>{\raggedright\arraybackslash}p{4.3cm}@{}}
+\toprule
+\textbf{Class / Family} & \textbf{Role} & \textbf{Waveform Specification} \\
+\midrule
+\texttt{ambient\_noise} (0) & Benign & AR(1) colored ($\rho\in[0.05,0.22]$) + impulsive urban noise \\
+\texttt{urban\_clutter\_5g\_wifi} (1) & Benign & 64-FFT OFDM, CP=16, 65--88\% subcarriers (QPSK/16-QAM) + optional ACI tone \\
+\texttt{commercial\_uav\_ofdm} (2) & Threat & 32-FFT OFDM, CP=8, 25--45\% subband, Zadoff--Chu sync, 38--72\% TDD burst + rotor FM \\
+\texttt{fpv\_fhss\_control} (3) & Threat & 3--7 frequency hops, GFSK ($\mathrm{sps}\in\{8,12,16\}$), guard-ramped bursts \\
+\texttt{uav\_sar\_lfm\_radar} (4) & Critical & Tukey-windowed LFM chirp ($\mathrm{BW}\in[0.20,0.52]$, $\mathrm{PRI}\in[110,239]$, $\mathrm{PW}\in[32,95]$) + pulse Doppler \\
+\texttt{aircraft\_pulse\_doppler} (5) & Critical & High-PRF ($\mathrm{PRI}\in[58,129]$) Barker-7/13 phase-coded coherent pulse train \\
+\midrule
+\texttt{unknown\_fmcw\_jammer\_lpi} & OOD-1 & Continuous 100\%-duty triangular/sawtooth FMCW + harmonic component \\
+\texttt{unknown\_costas\_hopped\_radar} & OOD-2 & Welch--Costas 7/10-point frequency-hopped LPI pulse train (harsh channel) \\
+\texttt{unknown\_barrage\_swept\_jammer} & OOD-3 & Wideband smoothed noise-modulated carrier with linear frequency sweep \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Standard, In-Support Harsh, and Out-of-Support Shift Regimes}
+Because a 5-tap NLOS test lies within the 3--5 tap training randomization envelope, we explicitly distinguish three unseen regimes in Table~\ref{tab:domains}: (1) \textbf{Standard Unseen} (disjoint seeds, 5-dB SNR grid $\{-15,\dots,+15\}\text{ dB}$); (2) \textbf{In-Support Harsh Shift} (5-tap NLOS, off-grid SNRs $\{-12,-7,-2,+3,+8,+13\}\text{ dB}$, $\pm 2.4\sigma$ clip); and (3) \textbf{Out-of-Support Extreme Shift} (7-tap NLOS up to delay $55$, CFO $\pm 0.20$, Wiener $0.015$, IQ $\pm 9\%/\pm 0.12\text{ rad}$, hard clip $\pm 1.8\sigma$, evaluated on the \emph{exact matched} $\{-15,\dots,+15\}\text{ dB}$ grid to eliminate SNR-grid asymmetry).
+
+\begin{table}[t]
+\centering
+\caption{Channel Impairment Regimes Across Unseen Test Suites}
+\label{tab:domains}
+\setlength{\tabcolsep}{3.0pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Impairment} & \textbf{Standard Domain} & \textbf{In-Support Harsh} & \textbf{Out-of-Support Shift} \\
+\midrule
+Multipath taps & 3-tap ($d_1\le 6, d_2\le 17$) & 5-tap NLOS ($d_k\le 35$) & 7-tap NLOS ($d_k\le 55$) \\
+CFO $\delta$ (cyc/samp) & $\mathcal{U}(-0.08, 0.08)$ & $\mathcal{U}(-0.15, 0.15)$ & $\mathcal{U}(-0.20, 0.20)$ \\
+Wiener $\sigma_\phi$ (rad) & $0.004$ & $0.010$ & $0.015$ \\
+I/Q gain / phase & $\pm 3\%$ / $\pm 0.04\text{ rad}$ & $\pm 6\%$ / $\pm 0.08\text{ rad}$ & $\pm 9\%$ / $\pm 0.12\text{ rad}$ \\
+ADC hard clip & None & $\pm 2.4\sigma_{\mathrm{RMS}}$ & $\pm 1.8\sigma_{\mathrm{RMS}}$ \\
+AR(1) $\rho$ / Imp.\ $p$ & $[0.05,0.22]$ / $0.35\%$ & $[0.18,0.38]$ / $1.20\%$ & $[0.35,0.50]$ / $2.20\%$ \\
+SNR grid (dB) & $\{-15,-10,-5,0,5,10,15\}$ & $\{-12,-7,-2,3,8,13\}$ & $\{-15,-10,-5,0,5,10,15\}$ \\
+\bottomrule
+\multicolumn{4}{l}{\footnotesize Note: Harsh and Out-of-Support perturbations cascade on top of base emitter channels.}
+\end{tabular}%
+}
+\end{table}
+
+\section{AegisWaveFormer v3.3 Architecture and Pipeline}
+
+\subsection{Four Physics-Informed Neural Branches}
+Each input provides raw baseband $\mathbf{X}_{\mathrm{IQ}}\in\mathbb{R}^{B\times 2\times 1024}$ and a balanced $64$-point Hann-windowed STFT $\mathbf{S}_{64}\in\mathbb{R}^{B\times 2\times 64\times 64}$ (hop $H=16$, \texttt{center=True}). Inside an ONNX opset-17 graph ($1{,}073{,}049$ parameters, embedding width $d=96$), four parallel streams process complementary signal physics (Fig.~\ref{fig:arch}):
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.45cm and 0.65cm,
+    box/.style={draw=aegisslate, rounded corners=3pt, fill=aegisbg, text width=3.45cm, align=center, font=\footnotesize, minimum height=1.15cm, inner sep=4pt, line width=0.7pt},
+    inbox/.style={draw=aegisblue, rounded corners=3pt, fill=white, text width=2.3cm, align=center, font=\footnotesize\bfseries, minimum height=1.0cm, inner sep=4pt, line width=0.9pt},
+    fusebox/.style={draw=aegisteal, rounded corners=3pt, fill=aegisteal!8, text width=2.35cm, align=center, font=\footnotesize\bfseries, minimum height=1.35cm, inner sep=4pt, line width=0.8pt},
+    postbox/.style={draw=aegisamber, rounded corners=3pt, fill=aegisamber!8, text width=2.75cm, align=center, font=\footnotesize, minimum height=1.25cm, inner sep=4pt, line width=0.8pt},
+    arr/.style={-{Stealth[length=2.2mm]}, thick, draw=aegisslate},
+    skiparr/.style={-{Stealth[length=2.0mm]}, thick, dashed, draw=aegisteal}
+]
+% Inputs
+\node[inbox] (in_iq) {Raw Baseband I/Q\\[-1pt]\scriptsize$\mathbf{X}_{\mathrm{IQ}} \in \mathbb{R}^{B\times 2\times 1024}$};
+\node[inbox, below=1.15cm of in_iq] (in_sp) {Balanced STFT-64\\[-1pt]\scriptsize$\mathbf{S}_{64} \in \mathbb{R}^{B\times 2\times 64\times 64}$};
+
+% 4 Branches
+\node[box, right=1.05cm of in_iq, yshift=0.95cm] (b1) {\textbf{Stream 1: Raw I/Q}\\ComplexConv1D ($k{=}9, s{=}2$) $\rightarrow [y_r, y_i, |y|]$;\\3$\times$ Dilated DWConv1D+SE ($16\times 96$) + $h_{\mathrm{const}}$};
+\node[box, below=0.22cm of b1] (b2) {\textbf{Stream 2: Multi-Res STFT}\\In-graph DFT Conv1D ($n_{\mathrm{fft}}\in\{32,128\}$) + $\mathbf{S}_{64}$ $\rightarrow$ $6{\times}64{\times}64$;\\3$\times$ SpecBlock2D+SE ($16\times 96$)};
+\node[box, below=0.22cm of b2] (b3) {\textbf{Stream 3: Non-Coherent Prior}\\Time-mean, time-max \& env.\ PSD over $n_{\mathrm{fft}}\in\{32,64,128\}$\\($576 \rightarrow 96$-D $h_{\mathrm{psd}}$)};
+\node[box, below=0.22cm of b3] (b4) {\textbf{Stream 4: Exact HOC/Cyclo}\\{\scriptsize$|C_{20}|,|C_{40..42}|,$ $|C_{60..63}|,M_{42}/M_{21}^2$ (8)}\\+ Env (8) + Chirp (10) + 18-Lag Cyclo (36)\\($62 \rightarrow 96$-D $h_{\mathrm{phys}}$)};
+
+% Fusion + Backbone + Heads
+\node[fusebox, right=1.05cm of $(b1.east)!0.5!(b2.east)$] (gate) {SNR-Adaptive\\Gated Fusion\\+ FiLM ($\gamma,\beta$)\\[-1pt]\scriptsize$\mathbf{X}\in\mathbb{R}^{B\times 16\times 96}$};
+\node[fusebox, right=0.55cm of gate, text width=2.1cm] (conf) {3-Layer\\Conformer\\[-1pt]\scriptsize 4-Head MHSA\\GLU DW-Conv\\SwiGLU FFN};
+\node[fusebox, right=0.55cm of conf, text width=2.35cm] (pool) {Attentive Pool\\+ 5-Branch Proj.\\[-1pt]\scriptsize$[\bar{x}_{\mathrm{att}}, x_{\max}, h_{\mathrm{psd}},$\\$h_{\mathrm{phys}}, h_{\mathrm{const}}]\rightarrow\mathbf{e}\in\mathbb{R}^{96}$};
+
+\node[postbox, right=0.65cm of pool, yshift=0.72cm] (head) {\textbf{Closed-Set Head}\\Logits $\mathbf{z}\in\mathbb{R}^{6}$\\Temp.\ Scaling ($T{=}1.280$)\\Split Conformal ($\alpha{=}0.05$)};
+\node[postbox, below=0.28cm of head] (ood) {\textbf{Open-Set \& Temporal}\\4-Signal OOD + All-SNR $k$-NN\\Multi-$K$ Bayes + Bagged MLP\\($K\in\{2,4,8,16\}$)};
+
+% Arrows
+\draw[arr] (in_iq.east) -- ++(0.35,0) |- (b1.west);
+\draw[arr] (in_iq.east) -- ++(0.35,0) |- (b2.west);
+\draw[arr] (in_iq.east) -- ++(0.35,0) |- (b4.west);
+\draw[arr] (in_sp.east) -- ++(0.50,0) |- ($(b2.west)+(0,-0.18)$);
+\draw[arr] (in_sp.east) -- ++(0.50,0) |- (b3.west);
+\draw[arr] (b2.south) -- (b3.north);
+
+\draw[arr] (b1.east) -| ($(gate.west)-(0.28,0)$) |- ($(gate.west)+(0,0.22)$);
+\draw[arr] (b2.east) -| ($(gate.west)-(0.28,0)$) |- ($(gate.west)+(0,-0.22)$);
+\draw[arr] (b3.east) -| (gate.south);
+\draw[arr] (b4.east) -| (gate.south);
+
+% Skip connections from h_const, h_psd, h_phys to 5-branch projection
+\draw[skiparr] (b1.north) -- ++(0,0.34) -| node[pos=0.25, above, font=\scriptsize, text=aegisteal]{$h_{\mathrm{const}}$ skip} (pool.north);
+\draw[skiparr] ($(b3.west)-(0,0.12)$) -- ++(-0.22,0) |- ($(b4.south)-(0,0.36)$) -| node[pos=0.35, below, font=\scriptsize, text=aegisteal]{$h_{\mathrm{psd}}, h_{\mathrm{phys}}$ skips} (pool.south);
+\draw[skiparr] (b4.south) -- ++(0,-0.36) -| (pool.south);
+
+\draw[arr] (gate) -- (conf);
+\draw[arr] (conf) -- (pool);
+\draw[arr] (pool.east) -- ++(0.32,0) |- (head.west);
+\draw[arr] (pool.east) -- ++(0.32,0) |- (ood.west);
+\draw[arr] (head.south) -- (ood.north);
+\end{tikzpicture}%
+}
+\caption{End-to-end processing architecture of AegisWaveFormer v3.3. Four ONNX opset-17 streams fuse raw complex I/Q, multi-resolution STFT, non-coherent PSD, and exact Swami--Sadler HOC/cyclostationary physics via SNR-adaptive gated fusion and FiLM modulation, with direct skip projections $h_{\mathrm{const}},h_{\mathrm{psd}},h_{\mathrm{phys}}$ feeding the five-branch penultimate representation $\mathbf{e}\in\mathbb{R}^{96}$.}
+\label{fig:arch}
+\end{figure*}
+
+\subsubsection{Stream 1 (Complex-Aware Raw I/Q + Constellation Shortcut)}
+A Nyquist-safe \texttt{ComplexConv1d} stem ($k=9$, $s=2$, $20$ complex filters) computes exact complex convolutions $[y_r,y_i,|y|]\in\mathbb{R}^{B\times 60\times 512}$ with $\mathrm{SiLU}$ activations, followed by three dilated depthwise-separable residual blocks with SE \cite{hu2018senet} (strides $2,4,4$; dilations $1,2,2$) yielding $16\times 96$ tokens, plus a $256$-sample global constellation shortcut $h_{\mathrm{const}}\in\mathbb{R}^{96}$.
+
+\subsubsection{Stream 2 (In-Graph Multi-Resolution STFT)}
+Two fixed Hann-windowed complex DFT \texttt{Conv1d} filterbanks compute \texttt{fftshift}-ordered spectra at $n_{\mathrm{fft}}\in\{32,128\}$ ($H=16$, $64$ frames), combined with $\mathbf{S}_{64}$ via frequency upsampling/downsampling into $\mathbf{S}_{\mathrm{MR}}\in\mathbb{R}^{B\times 6\times 64\times 64}$ (normalized log-power + magnitude-weighted phase derivatives). Three SE-equipped 2D residual blocks produce $16\times 96$ tokens.
+
+\subsubsection{Stream 3 (Non-Coherent Multi-Scale PSD Prior)}
+Temporal mean, temporal max, and frequency-marginal summaries across all three STFT scales ($576$ dimensions) project via a LayerNorm--SiLU MLP to $h_{\mathrm{psd}}\in\mathbb{R}^{96}$.
+
+\subsubsection{Stream 4 (Exact Swami--Sadler HOC and Cyclostationary Branch)}
+Computed strictly in FP32 with sample clamping ($\pm 6.0$) and $\varepsilon=10^{-5}$, \texttt{PhysicsHOCAndCycloBranch} forms complex baseband $x=x_r+jx_i$, instantaneous power $p=|x|^2$, empirical moments $M_{20}=\mathbb{E}[x^2]$, $M_{21}=\mathbb{E}[p]+\varepsilon$, $M_{40}=\mathbb{E}[x^4]$, $M_{41}=\mathbb{E}[p x^2]$, $M_{42}=\mathbb{E}[p^2]$, $M_{60}=\mathbb{E}[x^6]$, $M_{61}=\mathbb{E}[p x^4]$, and $M_{63}=\mathbb{E}[p^3]$, and evaluates exact normalized fourth- and sixth-order Swami--Sadler cumulants \cite{swami2000hoc}:
+\begin{align}
+\tilde{C}_{20} &= \frac{|M_{20}|}{M_{21}}, \qquad
+\tilde{C}_{40} = \frac{|M_{40}-3M_{20}^2|}{M_{21}^2}, \label{eq:hoc1}\\
+\tilde{C}_{41} &= \frac{|M_{41}-3M_{20}M_{21}|}{M_{21}^2},\;\tilde{C}_{42} = \frac{|M_{42}-|M_{20}|^2-2M_{21}^2|}{M_{21}^2}, \label{eq:hoc2}\\
+\tilde{C}_{60} &= \frac{|M_{60}-15M_{20}M_{40}+30M_{20}^3|}{M_{21}^3}, \label{eq:hoc3}\\
+\tilde{C}_{61} &= \frac{1}{M_{21}^3}\big|M_{61}-5M_{21}M_{40} \nonumber\\
+&\quad -10M_{20}M_{41}+30M_{20}^2 M_{21}\big|, \label{eq:hoc4}\\
+\tilde{C}_{63} &= \frac{1}{M_{21}^3}\Big|M_{63}-6\operatorname{Re}(M_{20}M_{41}^*) \nonumber\\
+&\, -9M_{42}M_{21}+18|M_{20}|^2 M_{21}+12M_{21}^3\Big|, \label{eq:hoc5}
+\end{align}
+passing $\log(1+\cdot)$-compressed $[\tilde{C}_{20},\tilde{C}_{40},\tilde{C}_{41},\tilde{C}_{42},\tilde{C}_{60},\tilde{C}_{61},\tilde{C}_{63},\allowbreak M_{42}/M_{21}^2]$ (8-D), envelope moments (8-D), lag-1/chirp-rate phase coherence (10-D), and 18-lag complex and centered-envelope cyclostationary autocorrelation (36-D) into $h_{\mathrm{phys}}\in\mathbb{R}^{96}$. Notice $\tilde{C}_{60}=\tilde{C}_{61}=\tilde{C}_{63}=0$ asymptotically for both circular complex and real Gaussian noise \cite{swami2000hoc}.
+
+\subsection{Gated Fusion, FiLM Conditioning, and Conformer}
+Aligned tokens $\mathbf{T}_{\mathrm{IQ}}, \mathbf{T}_{\mathrm{SP}}\in\mathbb{R}^{B\times 16\times 96}$ are fused through an SNR-adaptive gate $\mathbf{G}=\sigma(\mathrm{MLP}([\mathbf{T}_{\mathrm{IQ}},\mathbf{T}_{\mathrm{SP}},|\mathbf{T}_{\mathrm{IQ}}-\mathbf{T}_{\mathrm{SP}}|]))$:
+\begin{equation}
+\mathbf{F}=\mathbf{G}\odot\mathbf{T}_{\mathrm{IQ}}+(1-\mathbf{G})\odot\mathbf{T}_{\mathrm{SP}}+0.35\,\mathrm{LN}(\mathbf{W}_f[\mathbf{T}_{\mathrm{IQ}},\mathbf{T}_{\mathrm{SP}}]),
+\end{equation}
+modulated by FiLM parameters $[\boldsymbol{\gamma},\boldsymbol{\beta}]=\mathbf{W}_{\mathrm{film}}[h_{\mathrm{psd}},h_{\mathrm{phys}}]$ via $\mathbf{X}_0=\mathbf{F}\odot(1+0.25\tanh(\boldsymbol{\gamma}))+0.25\boldsymbol{\beta}+\mathbf{E}_{\mathrm{pos}}$, and refined through three Conformer blocks (4 heads, GLU depthwise conv $k=5$, $2\times$ SwiGLU FFN \cite{gulati2020conformer,shazeer2020swiglu}). Attentive pooling $\bar{\mathbf{x}}_{\mathrm{att}}$ and $\mathbf{x}_{\max}$ concatenate directly with $[h_{\mathrm{psd}},h_{\mathrm{phys}},h_{\mathrm{const}}]$ to form penultimate embeddings $\mathbf{e}\in\mathbb{R}^{96}$ and logits $\mathbf{z}\in\mathbb{R}^C$.
+
+\subsection{Domain Randomization, Disjoint OE, and Training Objective}
+Training uses $24{,}000$ synthetic windows ($55\%$ in $[-15.5,-2.5]\text{ dB}$, $45\%$ in $[-2.5,+18.0]\text{ dB}$). Per batch, $45\%$ follow standard propagation and $55\%$ undergo vectorized GPU domain randomization \cite{tobin2017dr}: 3--5 tap NLOS, CFO $\delta\in[-0.14,0.14]$, $\sigma_\phi\in[0.003,0.011]$, I/Q imbalance $(\pm 6.5\%,\pm 0.085\text{ rad})$, soft/hard clipping ($2.1$--$3.0\sigma$), circular shifts, and \emph{class-symmetric} AR(1) coloring ($\rho\in[0.10,0.38]$) + impulsive bursts ($p\in[0.004,0.016]$) across all classes including \texttt{ambient\_noise}. Auxiliary Outlier Exposure (OE) \cite{hendrycks2019oe} injects $n_{\mathrm{OE}}=\max(16,B/4)$ disjoint waveforms (AM narrowband pulse, 4-tone AM comb, sparse-spectrum IFFT, low-index sinusoidal FM at $0$--$14\text{ dB}$) with frozen BatchNorm (\texttt{eval} mode). The joint objective is:
+\begin{equation}
+\mathcal{L}=\mathcal{L}_{\mathrm{CE}}+0.12\,\mathcal{L}_{\mathrm{EDL}}+0.10\,\mathcal{L}_{\mathrm{SupCon}}+\mathcal{L}_{\mathrm{Risk}}+\lambda_{\mathrm{OE}}(e)\,\mathcal{L}_{\mathrm{OE}},
+\label{eq:loss}
+\end{equation}
+where $\mathcal{L}_{\mathrm{CE}}$ is label-smoothed ($\epsilon=0.02$) cross-entropy weighted $[1.35,1.28,1.05,1.05,1.18,1.18]$; $\mathcal{L}_{\mathrm{EDL}}$ is evidential Dirichlet MSE plus annealed KL ($\lambda_{\mathrm{KL}}(e)=\min(0.08,0.08e/10)$) \cite{sensoy2018evidential}; $\mathcal{L}_{\mathrm{SupCon}}$ is supervised contrastive loss ($\tau=0.14$, $\gamma_{\mathrm{dB}}\ge -6\text{ dB}\cup\{y=0\}$) \cite{khosla2020supcon}; $\mathcal{L}_{\mathrm{Risk}}$ penalizes $-0.30\omega\log(1-p_{\mathrm{threat}})$ on benign and $-0.30\omega\log(1-p_{\mathrm{benign}})$ on threat windows ($\omega=1.0$ for $\gamma_{\mathrm{dB}}\ge -4\text{ dB}$ or $y=0$, $\omega=0.25$ otherwise); and $\mathcal{L}_{\mathrm{OE}}=0.60\,\mathcal{H}_{\mathrm{xent}}(\mathbf{z})+0.40\,\mathbb{E}[\mathrm{ReLU}(\mathrm{softplus}(z)-0.50)]$ uses uniform target cross-entropy $\mathcal{H}_{\mathrm{xent}}(\mathbf{z})=-\frac{1}{C}\sum_{c=1}^C\log\mathrm{softmax}(\mathbf{z})_c$ with $\lambda_{\mathrm{OE}}(e)=0.025\,\mathrm{clip}((e-5)/8,0,1)$. Optimization runs for $26$ epochs ($B=256$, AdamW \cite{loshchilov2019adamw}, $\mathrm{lr}=1.6\times 10^{-3}\to 3.2\times 10^{-5}$, weight decay $3\times 10^{-4}$, SpecAugment \cite{park2019specaugment}, EMA decay $0.992$).
+
+\subsection{Calibration, SNR-Aware OOD, Conformal, and Multi-\texorpdfstring{$K$}{K} Fusion}
+Post-hoc calibration fits strictly on validation splits ($3{,}600$ clean + $3{,}600$ validation DR samples, seed 43):
+\begin{enumerate}
+    \item \textbf{Temperature Scaling ($T=1.2799$):} Validation NLL minimization yields calibrated posteriors $\mathbf{p}=\mathrm{softmax}(\mathbf{z}/T)$ \cite{guo2017calibration}.
+    \item \textbf{SNR-Aware Four-Signal OOD Gate:} Operational ($\ge 0\text{ dB}$) validation embeddings fit $z$-normalized Free Energy ($w_E=0.10$) \cite{liu2020energy}, regularized class-conditional Mahalanobis distance with covariance $\Sigma_c^{\mathrm{reg}}=0.55\Sigma_c+0.35\Sigma_{\mathrm{tied}}+0.10\bar{\sigma}^2 I$ ($w_M=0.45$, falling back to $(1-\eta)\Sigma_{\mathrm{tied}}+\eta\bar{\sigma}^2 I$, $\eta=0.08$ for small clusters) \cite{lee2018mahalanobis}, Deep $k$-NN cosine distance ($k=12$ over 600 ID points, $w_K=0.30$) \cite{sun2022knn}, and Dirichlet vacuity ($w_V=0.15$). Inputs must exceed \emph{both} the 98.5th-percentile operational composite threshold ($\tau_{\mathrm{OOD}}=2.5509$) \emph{and} the 95th-percentile cosine distance against an all-SNR ($-15..+15\text{ dB}$, clean + DR) ID manifold bank ($\tau_{\mathrm{all}}=0.0587$), preventing low-SNR ID false alarms.
+    \item \textbf{Split Conformal Prediction ($\alpha=0.05$):} With non-conformity $1-p_{y_i}$, validation quantiles yield $\hat{q}_{\mathrm{all}}=0.9513$ and $\hat{q}_{\mathrm{op}}=0.4010$; predictions abstain unless $|C(\mathbf{x})|=1$ and the OOD gate is clear \cite{angelopoulos2021conformal}.
+    \item \textbf{Multi-$K$ Evidence Fusion ($K\in\{2,4,8,16\}$):} Normalized frame weights $\alpha_k=K\tilde{\alpha}_k/\sum_{j=1}^K\tilde{\alpha}_j$ ($\tilde{\alpha}_k=\mathrm{clip}(1-0.75 u_k,0.25,1.0)$, so $\sum_{k=1}^K\alpha_k=K$) yield debiased log-posteriors:
+    \begin{equation}
+    \log P_{\mathrm{Bayes}}(c|\mathbf{x}_{1:K})\!=\!\sum_{k=1}^K \alpha_k \log p_c^{(k)}\!-\!(K\!-\!1)\log m_c\!+\!c_0,
+    \end{equation}
+    where $c_0$ is an additive log-normalization constant, fused with burst summaries, mean embeddings ($\mathbb{R}^{96}$), and $44$ $K$-normalized non-coherent PSD/autocorrelation statistics ($183$-D total) in a 3-seed bagged pure-NumPy MLP calibrated via out-of-fold (20\% split) temperature scaling and a benign-preserving high-SNR Bayes anchor.
+\end{enumerate}
+
+\subsection{Non-Oracle 3-Station Deghosted PCL and TDOA Pipeline}
+Across 100 standard and 25 harsh-ESM $4\times 4\text{ km}$ city sorties, AegisWaveFormer drives two passive localization subsystems:
+\begin{itemize}
+    \item \textbf{Module A (ESM + 4-Station TDOA):} Confirmed threats/OOD quarantines (2-frame / $1.0\text{ ms}$ dwell) trigger 4-station GCC-PHAT delay estimation ($40\text{ MHz}$ clock, $15\text{ ns}$ jitter) \cite{knapp1976gccphat} and Levenberg--Marquardt TDOA localization ($\mathrm{residual}<120\text{ m}$, $\mathrm{GDOP}<8.0$) \cite{more1978lm}.
+    \item \textbf{Module B (Non-Oracle 3-Station Deghosted DVB-T PCL + IMM-Kalman):} Three PCL stations suppress $+45\text{ dB}$ DVB-T DSI using ECA-B ($K_{\mathrm{tap}}=16$, 4 batches) \cite{colone2009eca}. Crucially, our v3.3 tracker \emph{never peeks at ground-truth target labels}: per-station bistatic ranges, Dopplers, and independent false-alarm detections are shuffled unlabelled, and \texttt{deghost\_multistatic\_pcl} enumerates candidate 2-station bistatic ellipse intersections verified by third-station bistatic range residuals ($<110\text{ m}$) and velocity--Doppler consistency ($<8.5\text{ Hz}$ on $\mathbf{A}\mathbf{v}=-\lambda\mathbf{f}_d$), fed via Hungarian assignment \cite{kuhn1955hungarian} into a 3-model CV/CA/CT IMM-Kalman filter \cite{blom1988imm}. Full physical waveform ECA-B, CAF, and 2D CA-CFAR \cite{rohling1983cfar} run on Station~1 at snapshot steps $(8,16,24)$ per 32-step sortie, while simultaneous \emph{3-station} waveform-CFAR + deghosting ($<160\text{ m}$ / $12\text{ Hz}$ gate) is verified at step $16$ in 10 diagnostic sorties alongside analytic bistatic updates ($\sigma_{R_b}=24\text{ m}$, $\sigma_{f_d}=2.5\text{ Hz}$, $P_d=0.94$).
+\end{itemize}
+
+\section{Experimental Setup and Benchmark Accounting}
+
+\subsection{Hardware, Software, and Matched-Recipe Protocol}
+Training and GPU benchmarks ran on an NVIDIA GeForce RTX 4070 Laptop GPU (\texttt{PyTorch 2.14.1+cu126}). CPU ONNX deployment benchmarks ran on an Intel Core i7-14700HX (20 physical cores / 28 logical threads, \texttt{ONNX Runtime 1.32.0}, \texttt{intra\_op\_num\_threads=8}). To establish true statistical rigor, we evaluate:
+(1) \textbf{5 Independent Seeds} ($42,137,2024,31415,777$) with zero validation-max checkpoint cherry-picking, plus the \texttt{Ens2} ($42+137$) ensemble;
+(2) \textbf{4 Matched-Recipe Baselines} (\texttt{ResNet1D\_SE}, \texttt{CNN\_GRU\_Baseline}, \texttt{SpectroViT\_Tiny}, \texttt{MCLDNN} \cite{xu2020mcldnn}) trained under the exact same v3.3 DR+OE+SupCon+Risk objective and tested via two-sided McNemar $\chi^2$ statistics;
+(3) \textbf{6 Controlled Ablations} removing exact HOC/Cyclo, multi-res STFT, non-coherent PSD, physics DR, outlier exposure, or non-CE loss terms; and
+(4) \textbf{External Benchmarks (Synthetic vs.\ Real OTA)}: synthetic/simulated \textsc{RadioML 2016.10a} (110k test, 11 classes, 8$\times$ zero-padded FFT-resampled from 128 to 1024 samples \cite{oshea2016conv}) and \textsc{RadChar} (10,005 test, 5 pulsed radar classes \cite{huang2023radchar}); genuine USRP B210 OTA \textsc{RadioML 2018.01a} (9,944 test, 24 classes \cite{oshea2018ota}) under matched $45\%/5\%/50\%$ splits with \texttt{ResNet1D\_SE} and \texttt{MCLDNN} baselines; zero-shot TI \textsc{IWR1642} real OTA radar (12,000 captures); and \textbf{two real USRP OTA benign negative-control cohorts} extracted from held-out \textsc{RadioML 2018.01a} captures (thermal noise $\le -18\text{ dB}$, $n=786$; civilian modulations $\ge 0\text{ dB}$, $n=890$). Table~\ref{tab:accounting} reconciles all \textbf{401,251} unique unseen test samples (\textbf{402,927} total evaluations counting the $1{,}676$ USRP negative-control subset probes).
+
+\begin{table}[t]
+\centering
+\caption{Split-by-Split Accounting of 401,251 Unique Unseen Samples (402,927 Total Evaluations)}
+\label{tab:accounting}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lr>{\raggedright\arraybackslash}p{4.4cm}@{}}
+\toprule
+\textbf{Evaluation Track} & \textbf{Unseen Samples} & \textbf{Disjoint Guarantee / Source} \\
+\midrule
+Standard Sim ($K=1$, 6 cls $\times$ 7 SNRs) & 84,000 & Disjoint seed $\ge 900{,}000$ \\
+Harsh In-Support 5-Tap Shift ($K=1$) & 20,988 & Off-grid SNR, disjoint seed $\ge 950{,}000$ \\
+Out-of-Support 7-Tap Shift ($K=1$) & 12,600 & Matched SNR grid, seed $\ge 960{,}000$ \\
+3-Family Open-Set OOD ($K=1$) & 14,994 & Disjoint seed $\ge 980{,}000$ \\
+\midrule
+\textit{Subtotal: Single-Window Synthetic} & \textit{132,582} & \\
+\midrule
+Multi-Frame Std Bursts ($3{,}360\times 16$) & 53,760 & Disjoint seed $990{,}000$ \\
+Multi-Frame Harsh Bursts ($2{,}880\times 16$) & 46,080 & Disjoint seed $991{,}000$ \\
+Multi-Frame OOD Bursts ($1{,}680\times 16$) & 26,880 & Disjoint seed $992{,}000$ \\
+\midrule
+\textit{Subtotal: Multi-Frame Windows} & \textit{126,720} & \\
+\midrule
+RadioML 2016.10a (11 cls, 8$\times$ FFT, Synth) & 110,000 & Held-out 50\% split (Zenodo 18397070 \cite{zenodo_rml16}) \\
+RadChar Pulsed Radar (5 cls, Synth) & 10,005 & Held-out 50\% split (Zenodo 24098375 \cite{zenodo_hetero}) \\
+RadioML 2018.01a USRP (24 cls, Real OTA) & 9,944 & Held-out 50\% split (Zenodo 24098375 \cite{zenodo_hetero}) \\
+\midrule
+\textit{Subtotal: Native External Test} & \textit{129,949} & \emph{(+10,304 RadChar $\ge 0\text{ dB}$ zero-shot probe)} \\
+\midrule
+TI IWR1642 Real OTA Passive Radar & 12,000 & Zero-shot external hardware (Zenodo 6514946 \cite{zenodo_iwr}) \\
+USRP OTA Thermal Noise Neg.\ Ctrl & 786 & Subset of RML18 test ($\gamma\le -18\text{ dB}$ \cite{oshea2018ota}) \\
+USRP OTA Benign Comms Neg.\ Ctrl & 890 & Subset of RML18 test ($\gamma\ge 0\text{ dB}$ \cite{oshea2018ota}) \\
+\midrule
+\textbf{Unique Unseen Samples} & \textbf{401,251} & \emph{402,927 total evals incl.\ 1,676 USRP Ctrl} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Experimental Results}
+
+\subsection{Five-Seed Performance and Matched-Recipe Baselines}
+Table~\ref{tab:main_bench} reports our 5-seed summary, reference deployment artifacts (\texttt{seed\_42}, \texttt{INT8}, \texttt{Ens2}), and four matched-recipe baselines across Standard (84k), In-Support Harsh (21k), Extreme Out-of-Support 7-Tap Shift (12.6k), and Open-Set OOD (15k). Across five independent seeds, \texttt{AegisWaveFormer v3.3} achieves $80.02\pm 0.91\%$ Standard All-SNR ($81.71\pm 0.66\%$ Macro-F1), $99.19\pm 0.47\%$ Standard Operational, $99.48\pm 0.19\%$ Harsh Operational, and $97.33\pm 1.99\%$ 7-Tap Out-of-Support Operational accuracy with $0.00\pm 0.00\%$ operational threat miss. \texttt{INT8} preserves PyTorch/FP32 accuracy seamlessly ($78.77\%$ Std All, $99.49\%$ Std Op, $90.04\%$ Op OOD AUROC), and \texttt{Ens2} attains $99.71\%$ Std Op ($0.51\%$ FAR), $99.86\%$ Harsh Op ($0.14\%$ FAR), and $99.40\%$ Out-of-Support Op ($1.21\%$ FAR, $0.06\%$ miss).
+
+Crucially, compared under the \emph{exact same v3.3 training recipe}, \texttt{AegisWaveFormer} achieves the \textbf{highest Operational ($\ge 0\text{ dB}$) accuracy across all three channel regimes} (\texttt{seed\_42} / \texttt{Ens2}: $99.49\%/99.71\%$ Std, $99.80\%/99.86\%$ Harsh, $99.21\%/99.40\%$ OOS vs.\ $98.84\%/98.93\%/98.72\%$ for \texttt{ResNet1D\_SE} and $96.61\%\text{--}98.39\%$ for \texttt{CNN\_GRU}, \texttt{SpectroViT\_Tiny}, and \texttt{MCLDNN}) with up to $7.5\times$ lower Operational FAR under extreme channel shifts ($0.14\%\text{--}1.54\%$ vs.\ $2.08\%\text{--}11.54\%$). Candidly, on \emph{All-SNR averages} (dominated by $-15..-7\text{ dB}$ sub-noise bins), \texttt{ResNet1D\_SE} edges \texttt{seed\_42} in Standard ($80.28\%$ vs.\ $78.75\%$, $p=4.88\times 10^{-84}$, though \texttt{Aegis seed\_137} reaches $80.40\%$), and \texttt{ResNet1D\_SE} ($83.79\%$), \texttt{CNN\_GRU} ($80.62\%$), and \texttt{MCLDNN} ($80.21\%$) exceed \texttt{seed\_42} ($79.54\%$, though \texttt{Ens2} reaches $82.33\%$) in Harsh All-SNR; similarly, \texttt{CNN\_GRU\_Baseline} reaches higher raw Operational OOD AUROC ($94.50\%$ vs.\ $90.06\%$) at the cost of $4.95\%$ Harsh and $11.29\%$ Out-of-Support Operational FAR. Table~\ref{tab:main_bench} indicates All-SNR McNemar directionality explicitly ($\uparrow$: Aegis higher; $\downarrow$: baseline higher; all $p\le 1.25\times 10^{-3}$).
+
+\begin{table*}[t]
+\centering
+\caption{Five-Seed AegisWaveFormer v3.3 and Matched-Recipe Baseline Comparison Across Unseen Regimes (\%)}
+\label{tab:main_bench}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.14}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccccccccc@{}}
+\toprule
+\textbf{Model / Variant (v3.3 Recipe)} & \textbf{Params} & \textbf{Std All} & \textbf{Std Op} & \textbf{Std F1} & \textbf{Std FAR} & \textbf{Std ECE} & \textbf{Harsh Op / FAR / ECE} & \textbf{7-Tap OOS All / Op / FAR} & \textbf{Op OOD AUROC} & \textbf{McNemar All-SNR $p$ (Std / Harsh)} \\
+\midrule
+\textbf{Aegis v3.3 (5-Seed Mean$\pm$Std)} & 1.073M & $80.02\pm 0.91$ & $99.19\pm 0.47$ & $81.71\pm 0.66$ & $1.72\pm 1.29$ & $5.96\pm 1.20$ & $99.48\pm 0.19$ / $0.80$ / $8.94$ & $74.50\pm 1.11$ / $97.33\pm 1.99$ / $6.25$ & $88.43\pm 1.13$ & Reference ensemble pool \\
+\textbf{Aegis v3.3 (\texttt{seed\_42} FP32)} & 1.073M & 78.75 & \textbf{99.49} & 80.71 & 1.31 & 7.06 & \textbf{99.80} / \textbf{0.34} / 12.19 & 72.98 / \textbf{99.21} / \textbf{1.54} & 90.06 & Ref.\ (ONNX parity $1.43\times 10^{-6}$) \\
+\textbf{Aegis v3.3 (\texttt{seed\_42} INT8)} & 1.073M & 78.77 & 99.49 & 80.73 & 1.33 & 7.03 & 99.79 / 0.37 / 12.07 & --$^\ddagger$ / --$^\ddagger$ / --$^\ddagger$ & 90.04 & 84k / 21k / 15k ORT \\
+\textbf{Aegis v3.3 (\texttt{Ens2} 42+137)} & 2.146M & 80.04 & \textbf{99.71} & \textbf{81.98} & \textbf{0.51} & 7.03 & \textbf{99.86} / \textbf{0.14} / 8.59 & 75.79 / \textbf{99.40} / \textbf{1.21} & 89.08 & 2-seed ensemble \\
+\midrule
+\texttt{ResNet1D\_SE} (matched) & 710k & \textbf{80.28} & 98.84 & 81.83 & 1.80 & 4.35 & 98.93 / 2.14 / 4.21 & \textbf{77.15} / 98.72 / 2.08 & 88.53 & $4.88\times 10^{-84}\downarrow$ / $1.23\times 10^{-124}\downarrow$ \\
+\texttt{CNN\_GRU\_Baseline} (matched) & 322k & 78.44 & 97.85 & 80.02 & 2.64 & 3.40 & 97.27 / 4.95 / 2.42 & 72.06 / 94.37 / 11.29 & \textbf{94.50} & $4.15\times 10^{-4}\uparrow$ / $2.48\times 10^{-8}\downarrow$ \\
+\texttt{SpectroViT\_Tiny} (matched) & 621k & 74.80 & 98.35 & 77.21 & \textbf{0.18} & 5.97 & 98.39 / 1.60 / 3.04 & 70.23 / 95.65 / 7.00 & 83.01 & $<10^{-300}\uparrow$ / $6.61\times 10^{-12}\uparrow$ \\
+\texttt{MCLDNN} \cite{xu2020mcldnn} (matched) & 410k & 78.44 & 97.70 & 79.98 & 2.91 & \textbf{2.98} & 96.61 / 4.77 / \textbf{2.24} & 70.69 / 92.04 / 11.54 & 84.39 & $6.57\times 10^{-4}\uparrow$ / $1.25\times 10^{-3}\downarrow$ \\
+\bottomrule
+\multicolumn{11}{l}{\footnotesize $^\ddagger$Dynamic INT8 ONNX was benchmarked in the isolated CPU worker on Standard (84k), Harsh (21k), and OOD (15k) cohorts. Arrows ($\uparrow$/$\downarrow$) denote whether \texttt{seed\_42} beats/trails on All-SNR.}
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{Controlled Component Ablation Study}
+Table~\ref{tab:ablations} quantifies the marginal impact of removing each architectural stream or objective term from \texttt{seed\_42}. Removing GPU physics DR causes catastrophic domain-shift degradation: Harsh Op drops to $96.13\%$ ($10.29\%$ FAR, $30\times$ worse) and 7-Tap Out-of-Support Op collapses to $88.06\%$ ($32.92\%$ FAR, $21\times$ worse). Notice that \texttt{no\_physics\_dr} shows superficially higher OOD AUROC ($96.02\%$) strictly because without multipath/clipping randomization the embeddings overfit clean synthetic waveforms, producing massive false alarms under shift. Removing \texttt{PSD Branch} worsens 7-Tap OOS FAR $8.7\times$ ($13.42\%$) and collapses \texttt{unknown\_barrage\_swept\_jammer} OOD AUROC ($77.95\%\to 58.95\%$). Removing exact Swami--Sadler \texttt{HOC/Cyclo} quadruples 7-Tap OOS FAR ($1.54\%\to 6.25\%$), degrades FMCW LPI AUROC ($98.23\%\to 90.52\%$), and halves gated Op OOD TPR ($10.68\%\to 5.19\%$). Removing \texttt{EDL+SupCon+Risk} ($\to$ CE-only) inflates 7-Tap OOS FAR $15\times$ ($23.54\%$), while removing \texttt{OE} degrades OOD FPR@95 ($38.25\%\to 50.05\%$) and low-SNR false-OOD ($5.92\%\to 8.41\%$).
+
+\begin{table}[t]
+\centering
+\caption{Controlled Leave-One-Out Component Ablations on Seed 42 (\%)}
+\label{tab:ablations}
+\setlength{\tabcolsep}{3.0pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Variant (\texttt{seed\_42})} & \textbf{Std Op} & \textbf{Harsh Op / FAR} & \textbf{7-Tap OOS Op / FAR} & \textbf{Op OOD AUROC} & \textbf{FMCW / Barrage} \\
+\midrule
+\textbf{Full AegisWaveFormer v3.3} & 99.49 & \textbf{99.80} / 0.34 & 99.21 / 1.54 & \textbf{90.06} & 98.23 / 77.95 \\
+\texttt{-- w/o HOC/Cyclo Branch} & \textbf{99.59} & 99.25 / 1.72 & 97.29 / 6.25 & 89.61 & 90.52 / \textbf{87.87} \\
+\texttt{-- w/o Multi-Res STFT} & 99.24 & 99.57 / 0.26 & 99.03 / 1.79 & 89.27 & 96.82 / 80.01 \\
+\texttt{-- w/o Non-Coherent PSD} & 98.52 & 99.61 / 0.91 & 94.93 / 13.42 & 83.10 & 97.36 / 58.95 \\
+\texttt{-- w/o Physics DR} & 99.43 & 96.13 / 10.29 & 88.06 / 32.92 & 96.02$^\dagger$ & 99.63$^\dagger$ / 91.24$^\dagger$ \\
+\texttt{-- w/o Outlier Exposure} & 99.37 & 99.95 / \textbf{0.03} & \textbf{99.69} / \textbf{0.21} & 88.28 & \textbf{98.32} / 70.64 \\
+\texttt{-- CE-Only (no EDL/SupCon/Risk)} & 98.89 & 98.15 / 4.55 & 90.86 / 23.54 & 89.26 & 98.17 / 78.45 \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize $^\dagger$Overconfident clean-channel memorization without DR causes $10.29\%$ Harsh and $32.92\%$ OOS false alarms.}
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Multi-Frame Evidence Fusion and Split Conformal Abstention}
+Fig.~\ref{fig:snr_mf} and Table~\ref{tab:multiframe} report multi-frame fusion across $3{,}360$ Standard and $2{,}880$ Harsh bursts ($K\in\{1..16\}$) alongside split conformal abstention (Table~\ref{tab:conformal}). At $K=16$, Standard operational accuracy reaches $100.00\%$ ($0.00\%$ FAR, $0.00\%$ Miss), $-10\text{ dB}$ jumps $+35.00\text{ pp}$ ($43.75\%\to 78.75\%$), $-5\text{ dB}$ hits $100.00\%$, and Harsh $-7\text{ dB}$ improves $+19.38\text{ pp}$ ($63.75\%\to 83.13\%$). Candidly, even with out-of-fold temperature fitting, Dirichlet log-evidence accumulation over $K$ correlated/high-SNR bursts pushes ECE from $6.97\%$ ($K=1$) to $14.27\%$ ($K=16$) on Standard (and $12.17\%\to 16.63\%$ on Harsh), whereas split conformal selective abstention on single frames attains $99.98\%$ selective accuracy ($0.01\%$ FAR) all-SNR and $99.94\%$ ($95.26\%$ coverage) operationally.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig01_snr_multiframe.png}
+\caption{AegisWaveFormer v3.3 SNR curves and multi-frame fusion ($K=1..16$) across (a) 3,360 matched Standard bursts and (b) 2,880 In-Support 5-Tap Harsh bursts plus the 12,600-sample 7-Tap Out-of-Support Shift curve on the matched SNR grid. Pink/amber shading denotes sub-threshold low-SNR regimes ($<-5\text{ dB}$ Standard / $<-2\text{ dB}$ Harsh).}
+\label{fig:snr_mf}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Multi-Frame Evidence Fusion Across 3,360 Standard and 2,880 Harsh Bursts (\%)}
+\label{tab:multiframe}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Burst Setting} & \textbf{All} & \textbf{Op} & \textbf{$-10/-7\text{ dB}$} & \textbf{$-5/-2\text{ dB}$} & \textbf{Op FAR} & \textbf{Op Miss} & \textbf{ECE} \\
+\midrule
+Standard $K{=}1$ & 78.84 & 99.74 & 43.75 & 92.92 & 0.31 & 0.00 & \textbf{6.97} \\
+Standard $K{=}2$ & 83.24 & 99.27 & 67.50 & 98.96 & 1.41 & 0.00 & 9.51 \\
+Standard $K{=}4$ & 84.55 & 99.74 & 74.58 & 99.79 & 0.78 & 0.00 & 13.28 \\
+Standard $K{=}8$ & 84.97 & 99.95 & 77.29 & 99.79 & 0.16 & 0.00 & 14.02 \\
+Standard $K{=}16$ & \textbf{85.12} & \textbf{100.00} & \textbf{78.75} & \textbf{100.00} & \textbf{0.00} & 0.00 & 14.27 \\
+\midrule
+Harsh $K{=}1$ & 79.41 & 99.86 & 63.75 & 95.21 & 0.21 & 0.00 & \textbf{12.17} \\
+Harsh $K{=}2$ & 83.13 & \textbf{100.00} & 79.17 & 99.38 & \textbf{0.00} & 0.00 & 14.74 \\
+Harsh $K{=}4$ & 83.06 & \textbf{100.00} & 81.04 & \textbf{100.00} & \textbf{0.00} & 0.00 & 16.44 \\
+Harsh $K{=}8$ & 83.13 & \textbf{100.00} & 82.08 & \textbf{100.00} & \textbf{0.00} & 0.00 & 16.78 \\
+Harsh $K{=}16$ & \textbf{83.30} & \textbf{100.00} & \textbf{83.13} & \textbf{100.00} & \textbf{0.00} & 0.00 & 16.63 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Split Conformal Selective Abstention on Seed 42 ($\alpha = 0.05$)}
+\label{tab:conformal}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Regime} & \textbf{Sel.\ Acc.} & \textbf{Sel.\ Cov.} & \textbf{Set Cov.} & \textbf{Mean $|C|$} & \textbf{Sel.\ FAR} \\
+\midrule
+Std All SNR ($-15..+15\text{ dB}$) & 99.98\% & 55.56\% & 94.79\% & 2.285 & 0.01\% \\
+Std Operational ($\ge 0\text{ dB}$) & 99.94\% & 95.26\% & 95.27\% & 0.954 & 0.15\% \\
+Harsh All SNR ($-12..+13\text{ dB}$) & 98.84\% & 55.57\% & 90.72\% & 1.753 & 0.06\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{SNR-Aware OOD Trade-Offs and Benign OTA Negative Controls}
+Across $14{,}994$ held-out OOD waveforms (Fig.~\ref{fig:conf_ood} and Table~\ref{tab:ood_zs}), Operational AUROC reaches $90.06\%$ ($K=1$, \texttt{FMCW} $98.23\%$, \texttt{Costas} $94.01\%$, \texttt{Barrage} $77.95\%$) and $91.69\%$ ($K=4$). Critically, activating \texttt{is\_ood\_snr\_aware} (\texttt{all\_snr\_knn\_bank}) exposes an essential security--false-alarm trade-off: across 5 seeds, it reduces low-SNR ID false-OOD alarms by \textbf{3.6$\times$} ($24.42\pm 2.43\% \to 6.87\pm 0.75\%$) and operational ID false-OOD by \textbf{3.8$\times$} ($1.40\%\to 0.37\%$), while conservatively reducing fixed-threshold operational OOD TPR ($33.74\%\to 14.71\%$) because low-SNR DR embeddings expand the 95th-percentile cosine ball ($\tau_{\mathrm{all}}=0.0587$).
+
+Zero-shot probes without retraining yield key real-hardware insights:
+(i) \textbf{USRP OTA Thermal Noise Neg.\ Control ($n=786$)}: $97.58\%$ classified \texttt{ambient\_noise}, $2.42\%$ false threat, only $0.38\%$ gated OOD ($2.54\%$ ungated).
+(ii) \textbf{TI IWR1642 Real OTA Radar ($12{,}000$)}: $87.50\%$ classified benign stationary clutter/noise, $12.50\%$ threat, $2.73\%$ gated OOD vs.\ $100.0\%$ ungated (mean OOD score $+8.12$).
+(iii) \textbf{RadChar Op Radar ($10{,}304$)}: $99.97\%$ threat-flagged, $60.92\%$ gated OOD ($95.63\%$ ungated), $100.00\%$ combined catch.
+(iv) \textbf{USRP OTA Benign Comms Neg.\ Control ($n=890$)}: $40.00\%$ benign, $43.48\%$ gated OOD (mean OOD score $+10.70$), and $60.00\%$ triggering known-threat classes because high-SNR clean PSK/QAM/OFDM telecom bursts share baseband envelope/cyclostationary structure with UAV OFDM and GFSK links---highlighting why fine-tuned or commercial-band whitelists remain essential before open-spectrum field deployment.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig02_confusion_ood.png}
+\caption{AegisWaveFormer v3.3 (a) operational ($\gamma_{\mathrm{dB}}\ge 0$) normalized confusion matrix across 58,494 unseen operational frames and (b) open-set OOD AUROC across 1,680 matched bursts ($K=1..16$) and per-family $K=1$ cohorts (dashed red line indicates the 90\% target reference).}
+\label{fig:conf_ood}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{SNR-Aware OOD Performance (5-Seed / Seed 42) and Real Hardware / USRP Negative Controls}
+\label{tab:ood_zs}
+\setlength{\tabcolsep}{2.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Open-Set OOD Cohort} & \textbf{Op AUROC / FPR@95 (\%)} & \textbf{Low-SNR False-OOD (Gated / Ungated)} \\
+\midrule
+5-Seed Mean$\pm$Std ($K=1$) & $88.43\pm 1.13$ / $48.90\pm 5.47$ & $6.87\pm 0.75\%$ / $24.42\pm 2.43\%$ (\textbf{3.6$\times$ cut}) \\
+\texttt{seed\_42} / $K{=}4$ / $K{=}8$ Bursts & $89.44$ / \textbf{91.69} / 91.61 (37.8--42.2) & Gated Op TPR $10.68\%$ vs.\ Ungated $35.07\%$ \\
+FMCW / Costas / Barrage ($K=1$) & \textbf{98.23} (5.6) / 94.01 (26.7) / 77.95 (46.5) & All-SNR AUROC (\texttt{seed\_42}): $79.97\%$ \\
+\midrule
+\textbf{Zero-Shot / Negative Control} & \textbf{Benign / Threat / Catch (\%)} & \textbf{Gated (Ungated) OOD | Mean Score} \\
+\midrule
+TI IWR1642 Real OTA (12,000) & 87.50 / 12.50 / 12.53 & 2.73\% (100.0\%) | $+8.12$ ($\tau=2.55$) \\
+RadChar Op Probe (10,304) & 0.03 / 99.97 / \textbf{100.00} & 60.92\% (95.63\%) | $+10.05$ \\
+USRP Thermal Noise (786) & \textbf{97.58} / \textbf{2.42} / 2.42 & \textbf{0.38\%} (2.54\%) | $+0.66$ \\
+USRP Benign Comms (890) & 40.00 / 60.00 / 63.26 & 43.48\% (100.0\%) | $+10.70$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Matched-Recipe External Native Benchmarks}
+Table~\ref{tab:real_ds} and Fig.~\ref{fig:real_ds} compare \texttt{AegisWaveFormer} directly against matched-recipe \texttt{ResNet1D\_SE} and \texttt{MCLDNN} on $129{,}949$ held-out native test records ($45\%/5\%/50\%$ splits). On \textsc{RadChar} ($10{,}005$ test, 5 radar classes), \texttt{AegisWaveFormer} leads every metric: $86.32\%$ All ($100.00\%$ Op, $1.97\%$ ECE) at $K=1$, $92.04\%$ ($1.41\%$ ECE) at $K=4$, and $94.30\%$ ($1.36\%$ ECE) at $K=8$, outperforming \texttt{ResNet1D\_SE} by $+2.42\text{ pp}$ at $K=1$ and $+2.42\text{ pp}$ at $K=8$, while \texttt{MCLDNN} stalls near random chance ($19.94\%$) because after its two \texttt{stride=4} convolutional stages shrink the $1024$-sample sequence to $64$ steps, terminal pooling (\texttt{out[:, -1, :]}) discards sparse radar pulses that decay before the window end. On \textbf{genuine USRP B210 OTA} \textsc{RadioML 2018.01a} ($9{,}944$ test, 24 classes), \texttt{AegisWaveFormer} leads all baselines across every horizon: $42.24\%$ All / $61.53\%$ Op ($K=1$) and $52.40\%$ / $76.77\%$ ($K=8$), beating \texttt{ResNet1D\_SE} ($38.47\% / 56.01\%$ Op $K=1$, $71.55\%$ $K=8$) and \texttt{MCLDNN} ($38.95\% / 56.17\%$ Op $K=1$, $68.01\%$ $K=8$) by $+5.36\text{ to }+8.76\text{ pp}$ Op. On \textsc{RadioML 2016.10a} ($110{,}000$ test, resampled $8\times$ from 128 to 1024 via zero-padded FFT interpolation), \texttt{AegisWaveFormer} ($61.91\%$ All / $90.86\%$ Op $K=1$; $99.69\%$ Op $K=8$) matches \texttt{ResNet1D\_SE} ($62.12\%$ / $91.16\%$ / $99.72\%$), confirming that 8$\times$ FFT upsampling limits high-frequency harmonic diversity relative to native 1024-sample radar/USRP data. Note that external $K=4/8$ groups represent i.i.d.\ same-$(c,\mathrm{SNR})$ dwell bounds rather than time-contiguous OTA streams.
+
+\begin{table}[t]
+\centering
+\caption{Matched-Recipe Native External Benchmarks on 129,949 Test Samples (\%)}
+\label{tab:real_ds}
+\setlength{\tabcolsep}{2.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Dataset \& Model} & \textbf{Type} & \textbf{$K{=}1$ (All/Op/ECE)} & \textbf{$K{=}4$ (All/Op/ECE)} & \textbf{$K{=}8$ (All/Op/ECE)} \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{RadChar Pulsed Radar (10,005 test, 5 classes, $[-20,+20]\text{ dB}$)}} \\
+\textbf{AegisWaveFormer} & Synth & \textbf{86.32}/\textbf{100.0}/\textbf{1.97} & \textbf{92.04}/\textbf{100.0}/\textbf{1.41} & \textbf{94.30}/\textbf{100.0}/\textbf{1.36} \\
+\texttt{ResNet1D\_SE} & Synth & 83.90/\textbf{100.0}/7.02 & 89.16/\textbf{100.0}/2.34 & 91.88/\textbf{100.0}/1.86 \\
+\texttt{MCLDNN} & Synth & 19.94/20.33/9.13 & 18.96/19.41/4.16 & 18.32/17.68/6.49 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{RadioML 2018.01a 20k Subset (9,944 test, 24 classes, $[-20,+30]\text{ dB}$)}} \\
+\textbf{AegisWaveFormer} & OTA & \textbf{42.24}/\textbf{61.53}/10.77 & \textbf{48.51}/\textbf{71.04}/8.59 & \textbf{52.40}/\textbf{76.77}/9.85 \\
+\texttt{ResNet1D\_SE} & OTA & 38.47/56.01/9.20 & 45.56/65.66/7.18 & 50.00/71.55/6.38 \\
+\texttt{MCLDNN} & OTA & 38.95/56.17/\textbf{4.22} & 44.76/64.59/\textbf{5.90} & 47.60/68.01/\textbf{5.95} \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{RadioML 2016.10a (110,000 test, 11 classes, $8\times$ FFT-interpolated)}} \\
+\textbf{AegisWaveFormer} & Synth & 61.91/90.86/2.11 & 68.87/98.46/\textbf{5.14} & 70.63/99.69/\textbf{6.07} \\
+\texttt{ResNet1D\_SE} & Synth & \textbf{62.12}/\textbf{91.16}/\textbf{1.72} & \textbf{69.15}/\textbf{98.51}/5.39 & \textbf{70.67}/\textbf{99.72}/6.45 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig03_real_datasets_zeroshot.png}
+\caption{Matched external evaluations across (a) RadioML 2016.10a ($8\times$ FFT-interpolated), (b) RadChar pulsed radar, and (c) genuine USRP B210 OTA RadioML 2018.01a (with $K=4/8$ lines bounded strictly to $\mathrm{SNR}\ge 0\text{ dB}$), alongside (d) zero-shot probes and real USRP OTA benign negative controls.}
+\label{fig:real_ds}
+\end{figure*}
+
+\subsection{Non-Oracle 3-Station PCL City Shield and CPU ONNX Speed}
+Table~\ref{tab:city_onnx} and Fig.~\ref{fig:mc_perf} report isolated CPU ONNX Runtime performance and full non-oracle 3-station deghosted City Shield Monte Carlo results. On the Intel Core i7-14700HX (8 threads), FP32 ONNX ($4.631\text{ MB}$, max parity diff $1.43\times 10^{-6}$) executes batch-1 inference in $1.981\text{ ms}$ median ($2.186\text{ ms}$ p95, $1{,}798.4\text{ samples/s}$ at $b=256$); dynamic INT8 ($2.862\text{ MB}$, $38.2\%$ size reduction) executes in $2.375\text{ ms}$ p50 ($2.813\text{ ms}$ p95, $1{,}744.6\text{ sps}$) with zero accuracy degradation ($78.77\%$ vs.\ $78.75\%$ Std All). Under strict \emph{non-oracle} 3-station bistatic ellipse deghosting and independent per-station CFAR clutter, 100 Standard sorties attain $5.89\text{ m}$ median RMSE ($8.88\text{ m}$ mean, $25.13\text{ m}$ p95, $12.71\text{ m}$ stealth UAV RMSE), $93.41\%$ track continuity, $41.79\text{ dB}$ DSI suppression, $3.35\text{ m}$ TDOA error, $76.0\%$ ($38/50$) OOD jammer quarantine track recall, and $29$ total false-alarm tracks ($0.29/\text{run}$). Across 25 Harsh-ESM sorties, tracking maintains $5.46\text{ m}$ median RMSE ($5.92\text{ m}$ mean, $7.78\text{ m}$ p95, $7.14\text{ m}$ stealth RMSE, $93.51\%$ continuity, $8$ FA tracks). Dedicated 10-snapshot 3-station waveform-CFAR checks yield $41.72\text{ dB}$ mean DSI cancellation, $42.5\%$ raw single-snapshot target recall prior to temporal $M/N$ association, and $24.29\text{ m}$ raw deghosted localization error.
+
+\begin{table}[t]
+\centering
+\caption{Non-Oracle 3-Station City Shield Tracking and Intel i7-14700HX CPU ONNX Runtime}
+\label{tab:city_onnx}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.12}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Subsystem} & \textbf{Metric} & \textbf{Measured Result} \\
+\midrule
+Non-Oracle Std (100 runs) & Med / Mean / P95 / Stealth RMSE & \textbf{5.89} / 8.88 / 25.13 / 12.71 m \\
+Non-Oracle Std (100 runs) & Cont.\ / FA Tracks / OOD Recall & 93.41\% / 29 (0.29/run) / 76.0\% \\
+Non-Oracle Harsh (25 runs) & Med / Mean / P95 / Stealth RMSE & \textbf{5.46} / 5.92 / 7.78 / 7.14 m \\
+Waveform-CFAR (10 snaps) & 3-Sta DSI / Snap Recall / Deghost Err & 41.72 dB / 42.5\% / 24.29 m \\
+\midrule
+ONNX FP32 CPU (8T) & Size / $b{=}1$ p50 (p95) / $b{=}256$ sps & 4.63 MB / \textbf{1.981 (2.186) ms} / \textbf{1,798.4} \\
+ONNX INT8 CPU (8T) & Size / $b{=}1$ p50 (p95) / Std / Op & \textbf{2.86 MB} / 2.375 (2.813) ms / 78.77\% / 99.49\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig04_city_shield_onnx.png}
+\caption{System-level v3.3 telemetry: (a) non-oracle 100-run Standard vs.\ 25-run Harsh-ESM 3-station deghosted City Shield RMSE distributions, (b) continuity, false-track rate, and OOD quarantine recall, and (c) Intel Core i7-14700HX CPU ONNX FP32/INT8 latency and artifact footprint.}
+\label{fig:mc_perf}
+\end{figure*}
+
+\section{Discussion, Limitations, and Future Work}
+Our v3.3 archival benchmark exposes four clear boundary conditions that guide field deployment:
+\begin{enumerate}
+    \item \textbf{Multi-$K$ Calibration Trade-Off:} Although OOF temperature scaling keeps RadChar $K=4/8$ ECE at $1.41\%/1.36\%$, correlated/high-SNR synthetic bursts inflate $K=16$ ECE to $14.27\%$ (Standard) and $16.63\%$ (Harsh) when Dirichlet log-evidence grows linearly with $K$. Dynamic $K$-damped evidence tempering warrants further study.
+    \item \textbf{Gated OOD Recall vs.\ False-OOD Trade-Off:} Enabling \texttt{is\_ood\_snr\_aware} cuts low-SNR ID false-OOD $3.6\times$ ($24.42\%\to 6.87\%$) and achieves $0.38\%$ gated OOD on USRP thermal noise, but reduces fixed-threshold Op OOD TPR ($33.74\%\to 14.71\%$) and remains below $80\%$ AUROC on wideband barrage noise jammers ($77.95\%$). Dual-threshold per-SNR quantile calibration can recover TPR without inflating noise false alarms.
+    \item \textbf{Zero-Shot Civilian Comms Overlap:} While USRP thermal noise triggers $97.58\%$ benign predictions and TI IWR1642 clutter triggers $87.50\%$ benign, clean ($\ge 0\text{ dB}$) USRP civilian PSK/QAM/OFDM waveforms trigger $60.0\%$ threat alerts zero-shot because baseband modulation symbols overlap drone telemetry links. Site-specific civilian whitelisting or fine-tuned comms prototypes are needed prior to autonomous urban alerting.
+    \item \textbf{PCL Snapshot Duty Cycle:} Non-oracle 3-station deghosting raises tail P95 RMSE ($25.13\text{ m}$ Std, $29$ FA tracks/100 runs) relative to single-target assumptions, and waveform-level ECA-B/CA-CFAR confirms $42.5\%$ single-snapshot target recall at step $16$ across $10$ 3-station diagnostic snapshots (with Station~1 also running physical DSP at steps $8,16,24$) while intermediate steps rely on analytic bistatic draws. Running full waveform CAF+CFAR across every coherent processing interval on GPU and validating in an air-gapped PlutoSDR/USRP hardware-in-the-loop testbed is our next milestone.
+\end{enumerate}
+
+\section{Conclusion}
+We presented AegisWaveFormer v3.3, integrating complex raw I/Q convolutions, in-graph multi-resolution STFT filterbanks, non-coherent PSD summaries, and exact Swami--Sadler HOC/cyclostationary statistics inside an ONNX opset-17 Conformer paired with class-symmetric domain randomization, SNR-aware OOD gating, split conformal abstention, and non-oracle 3-station deghosted IMM-Kalman tracking. Evaluated over 401,251 unique strictly unseen test samples (402,927 total evaluations), five training seeds, four matched-recipe baselines, six controlled ablations, and real USRP OTA negative controls, the framework achieves $99.19\pm 0.47\%$ standard, $99.48\pm 0.19\%$ harsh, and $97.33\pm 1.99\%$ extreme 7-tap out-of-support operational accuracy ($0.00\%$ Std/Harsh miss, $0.05\%$ 7-tap OOS miss), leads matched baselines on RadChar and RadioML 2018.01a USRP, cuts low-SNR false-OOD alarms $3.6\times$, and tracks stealth targets at $5.89\text{ m}$ median RMSE under $2\text{ ms}$ CPU ONNX latency.
+
+\FloatBarrier
+\begingroup
+\let\oldbibitem\bibitem
+\renewcommand{\bibitem}[1]{\vspace{-1.4pt}\oldbibitem{#1}}
+\begin{thebibliography}{99}
+
+\bibitem{oshea2016conv}
+T.~J. O'Shea, J.~Corgan, and T.~C. Clancy, ``Convolutional radio modulation recognition networks,'' in \emph{Proc.\ Int.\ Conf.\ Eng.\ Appl.\ Neural Netw.\ (EANN)}, 2016, pp.~213--226.
+
+\bibitem{oshea2018ota}
+T.~J. O'Shea, T.~Roy, and T.~C. Clancy, ``Over-the-air deep learning based radio signal classification,'' \emph{IEEE J.\ Sel.\ Topics Signal Process.}, vol.~12, no.~1, pp.~168--179, Feb.\ 2018.
+
+\bibitem{huang2023radchar}
+Z.~Huang, A.~Pemasiri, S.~Denman, C.~Fookes, and T.~Martin, ``Multi-task learning for radar signal characterisation,'' in \emph{Proc.\ IEEE ICASSP Workshops (ICASSPW)}, 2023, pp.~1--5.
+
+\bibitem{guo2017calibration}
+C.~Guo, G.~Pleiss, Y.~Sun, and K.~Q. Weinberger, ``On calibration of modern neural networks,'' in \emph{Proc.\ 34th Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, PMLR vol.~70, 2017, pp.~1321--1330.
+
+\bibitem{hendrycks2019oe}
+D.~Hendrycks, M.~Mazeika, and T.~Dietterich, ``Deep anomaly detection with outlier exposure,'' in \emph{Proc.\ Int.\ Conf.\ Learn.\ Represent.\ (ICLR)}, 2019.
+
+\bibitem{griffiths2005pcl}
+H.~D. Griffiths and C.~J. Baker, ``Passive coherent location radar systems. Part 1: Performance prediction,'' \emph{IEE Proc.\ Radar, Sonar Navig.}, vol.~152, no.~3, pp.~153--159, Jun.\ 2005.
+
+\bibitem{colone2009eca}
+F.~Colone, D.~W. O'Hagan, P.~Lombardo, and C.~J. Baker, ``A multistage processing algorithm for disturbance removal and target detection in passive bistatic radar,'' \emph{IEEE Trans.\ Aerosp.\ Electron.\ Syst.}, vol.~45, no.~2, pp.~698--722, Apr.\ 2009.
+
+\bibitem{xu2020mcldnn}
+J.~Xu, C.~Luo, G.~Parr, and Y.~Luo, ``A spatiotemporal multi-channel learning framework for automatic modulation recognition,'' \emph{IEEE Wireless Commun.\ Lett.}, vol.~9, no.~10, pp.~1629--1632, Oct.\ 2020.
+
+\bibitem{zhang2021petcgdnn}
+F.~Zhang, C.~Luo, J.~Xu, and Y.~Luo, ``An efficient deep learning model for automatic modulation recognition based on parameter estimation and transformation,'' \emph{IEEE Commun.\ Lett.}, vol.~25, no.~10, pp.~3287--3290, Oct.\ 2021.
+
+\bibitem{hu2018senet}
+J.~Hu, L.~Shen, and G.~Sun, ``Squeeze-and-excitation networks,'' in \emph{Proc.\ IEEE/CVF Conf.\ Comput.\ Vis.\ Pattern Recognit.\ (CVPR)}, 2018, pp.~7132--7141.
+
+\bibitem{gulati2020conformer}
+A.~Gulati \emph{et al.}, ``Conformer: Convolution-augmented Transformer for speech recognition,'' in \emph{Proc.\ Interspeech}, 2020, pp.~5036--5040.
+
+\bibitem{shazeer2020swiglu}
+N.~Shazeer, ``GLU variants improve Transformer,'' \emph{arXiv preprint arXiv:2002.05202}, 2020.
+
+\bibitem{park2019specaugment}
+D.~S. Park \emph{et al.}, ``SpecAugment: A simple data augmentation method for automatic speech recognition,'' in \emph{Proc.\ Interspeech}, 2019, pp.~2613--2617.
+
+\bibitem{trabelsi2018deep}
+C.~Trabelsi \emph{et al.}, ``Deep complex networks,'' in \emph{Proc.\ Int.\ Conf.\ Learn.\ Represent.\ (ICLR)}, 2018.
+
+\bibitem{gardner1986spectral}
+W.~A. Gardner, ``The spectral correlation theory of cyclostationary time-series,'' \emph{Signal Process.}, vol.~11, no.~1, pp.~13--36, Jul.\ 1986.
+
+\bibitem{swami2000hoc}
+A.~Swami and B.~M. Sadler, ``Hierarchical digital modulation classification using cumulants,'' \emph{IEEE Trans.\ Commun.}, vol.~48, no.~3, pp.~416--429, Mar.\ 2000.
+
+\bibitem{perez2018film}
+E.~Perez, F.~Strub, H.~de~Vries, V.~Dumoulin, and A.~Courville, ``FiLM: Visual reasoning with a general conditioning layer,'' in \emph{Proc.\ AAAI Conf.\ Artif.\ Intell.}, 2018, pp.~3942--3951.
+
+\bibitem{liu2020energy}
+W.~Liu, X.~Wang, J.~D. Owens, and Y.~Li, ``Energy-based out-of-distribution detection,'' in \emph{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.~33, 2020, pp.~21464--21475.
+
+\bibitem{lee2018mahalanobis}
+K.~Lee, K.~Lee, H.~Lee, and J.~Shin, ``A simple unified framework for detecting out-of-distribution samples and adversarial attacks,'' in \emph{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.~31, 2018.
+
+\bibitem{sun2022knn}
+Y.~Sun, Y.~Ming, X.~Zhu, and Y.~Li, ``Out-of-distribution detection with deep nearest neighbors,'' in \emph{Proc.\ 39th Int.\ Conf.\ Mach.\ Learn.\ (ICML)}, PMLR vol.~162, 2022, pp.~20827--20840.
+
+\bibitem{wang2020lightamc}
+Y.~Wang, J.~Yang, M.~Liu, and G.~Gui, ``LightAMC: Lightweight automatic modulation classification via deep learning and compressive sensing,'' \emph{IEEE Trans.\ Veh.\ Technol.}, vol.~69, no.~3, pp.~3491--3495, Mar.\ 2020.
+
+\bibitem{scherreik2016osr}
+M.~D. Scherreik and B.~D. Rigling, ``Open set recognition for automatic target classification with rejection,'' \emph{IEEE Trans.\ Aerosp.\ Electron.\ Syst.}, vol.~52, no.~2, pp.~632--642, Apr.\ 2016.
+
+\bibitem{li2025hrrposr}
+W.~Li, S.~Li, J.~Chen, B.~Tian, S.~Xu, and Z.~Chen, ``Spatial distribution learning with multivariate extreme value boundary for radar HRRP open set recognition,'' \emph{IEEE Trans.\ Aerosp.\ Electron.\ Syst.}, vol.~61, no.~3, pp.~6444--6459, Jun.\ 2025.
+
+\bibitem{khosla2020supcon}
+P.~Khosla \emph{et al.}, ``Supervised contrastive learning,'' in \emph{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.~33, 2020, pp.~18661--18673.
+
+\bibitem{sensoy2018evidential}
+M.~Sensoy, L.~Kaplan, and M.~Kandemir, ``Evidential deep learning to quantify classification uncertainty,'' in \emph{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.~31, 2018.
+
+\bibitem{shen2024mirage}
+M.~Shen, J.~J. Ryu, S.~Ghosh, Y.~Bu, P.~Sattigeri, S.~Das, and G.~W. Wornell, ``Are uncertainty quantification capabilities of evidential deep learning a mirage?,'' in \emph{Adv.\ Neural Inf.\ Process.\ Syst.\ (NeurIPS)}, vol.~37, 2024.
+
+\bibitem{angelopoulos2021conformal}
+A.~N. Angelopoulos and S.~Bates, ``A gentle introduction to conformal prediction and distribution-free uncertainty quantification,'' \emph{Found.\ Trends Mach.\ Learn.}, vol.~16, no.~4, pp.~494--591, 2023.
+
+\bibitem{rohling1983cfar}
+H.~Rohling, ``Radar CFAR thresholding in clutter and multiple target situations,'' \emph{IEEE Trans.\ Aerosp.\ Electron.\ Syst.}, vol.~AES-19, no.~4, pp.~608--621, Jul.\ 1983.
+
+\bibitem{knapp1976gccphat}
+C.~H. Knapp and G.~C. Carter, ``The generalized correlation method for estimation of time delay,'' \emph{IEEE Trans.\ Acoust., Speech, Signal Process.}, vol.~24, no.~4, pp.~320--327, Aug.\ 1976.
+
+\bibitem{more1978lm}
+J.~J. Mor\'e, ``The Levenberg--Marquardt algorithm: Implementation and theory,'' in \emph{Numerical Analysis}, Lecture Notes in Math.\ vol.~630, Springer, 1978, pp.~105--116.
+
+\bibitem{kuhn1955hungarian}
+H.~W. Kuhn, ``The Hungarian method for the assignment problem,'' \emph{Nav.\ Res.\ Logist.\ Q.}, vol.~2, no.~1--2, pp.~83--97, Mar.\ 1955.
+
+\bibitem{blom1988imm}
+H.~A.~P. Blom and Y.~Bar-Shalom, ``The interacting multiple model algorithm for systems with Markovian switching coefficients,'' \emph{IEEE Trans.\ Autom.\ Control}, vol.~33, no.~8, pp.~780--783, Aug.\ 1988.
+
+\bibitem{tobin2017dr}
+J.~Tobin, R.~Fong, A.~Ray, J.~Schneider, W.~Zaremba, and P.~Abbeel, ``Domain randomization for transferring deep neural networks from simulation to the real world,'' in \emph{Proc.\ IEEE/RSJ Int.\ Conf.\ Intell.\ Robots Syst.\ (IROS)}, 2017, pp.~23--30.
+
+\bibitem{loshchilov2019adamw}
+I.~Loshchilov and F.~Hutter, ``Decoupled weight decay regularization,'' in \emph{Proc.\ Int.\ Conf.\ Learn.\ Represent.\ (ICLR)}, 2019.
+
+\bibitem{zenodo_rml16}
+RadioML 2016.10a dataset mirror, Zenodo Record 18397070. [Online]. Available: \url{https://zenodo.org/records/18397070}
+
+\bibitem{zenodo_hetero}
+HeteroSignal7 (RadChar and RadioML 2018.01a subset), Zenodo Record 24098375. [Online]. Available: \url{https://zenodo.org/records/24098375}
+
+\bibitem{zenodo_iwr}
+TI IWR1642 passive radar capture dataset, Zenodo Record 6514946. [Online]. Available: \url{https://zenodo.org/records/6514946}
+
+\end{thebibliography}
+\endgroup
+
+\end{document}

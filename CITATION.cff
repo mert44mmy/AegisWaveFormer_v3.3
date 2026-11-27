@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use this software or research paper, please cite it using the metadata below."
+type: software
+title: "KALKAN-PASIF & AegisWaveFormer v3.3"
+version: "v3.3"
+date-released: "2026-11-27"
+doi: "10.5281/zenodo.24603690"
+url: "https://doi.org/10.5281/zenodo.24603690"
+repository-code: "https://github.com/mert44mmy/AegisWaveFormer_v3.3"
+license: MIT
+authors:
+  - family-names: "Yiğit"
+    given-names: "Mustafa Mert"
+keywords:
+  - "RF signal classification"
+  - "open-set recognition"
+  - "out-of-distribution detection"
+  - "higher-order cumulants"
+  - "conformal prediction"
+  - "passive coherent location"
+  - "IMM-Kalman tracking"
+  - "ONNX"
+preferred-citation:
+  type: article
+  title: "AegisWaveFormer: Physics-Informed Multi-Branch RF Signal Classification with Open-Set Rejection and Non-Oracle Passive Tracking under Domain Shift"
+  authors:
+    - family-names: "Yiğit"
+      given-names: "Mustafa Mert"
+  year: 2026
+  doi: "10.5281/zenodo.24603690"
+  url: "https://doi.org/10.5281/zenodo.24603690"
+  publisher:
+    name: "Zenodo"
+  notes: "AegisWaveFormer v3.3 archival release; code and ONNX artifacts at https://github.com/mert44mmy/AegisWaveFormer_v3.3"

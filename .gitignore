@@ -1,0 +1,34 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Raw downloaded datasets & large archives (excluded from git)
+data/
+*.tar.bz2
+*.tar.gz
+*.zip
+*.rar
+*.7z
+*.mat
+*.h5
+*.hdf5
+*.hdf
+*.part
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Compiled paper PDFs (hosted on Zenodo DOI)
+paper/*.pdf
